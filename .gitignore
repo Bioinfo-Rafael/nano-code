@@ -176,3 +176,22 @@ dist
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# 環境変数
+.env 
+.env.*
+!.env.example
+
+# ビルド成果物
+dist/
+build/
+
+# エディタ設定
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS固有ファイル
+.DS_Store
+Thumbs.db
