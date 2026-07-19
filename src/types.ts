@@ -12,6 +12,8 @@ export type ToolCall = {
   toolCallId: string;
   name: string;
   args: Record<string, unknown>;
+  // Gemini 3 の function call を次のターンへ返すための署名
+  thoughtSignature?: string;
 };
 
 // 第3章で定義：会話に追加されるツール実行結果

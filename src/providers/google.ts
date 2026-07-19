@@ -11,6 +11,9 @@ import type {
 } from '../types';
 import { LLMApiError } from '../types';
 
+// OpenAPと違い部分は以下なのでそこを見ればいい
+// 1. toolCallsにIDがないので生成するところ
+
 export function createGoogle(config?: { apiKey?: string }): Provider {
     const client = new GoogleGenAI({
         apiKey: config?.apiKey, // 省略時は環境変数GEMINI_API_KEYを自動参照
@@ -46,6 +49,9 @@ export function createGoogle(config?: { apiKey?: string }): Provider {
                     for (const tc of m.toolCalls) {
                         parts.push({
                             functionCall: { name: tc.name, args: tc.args },
+                            ...(tc.thoughtSignature !== undefined
+                                ? { thoughtSignature: tc.thoughtSignature }
+                                : {}),
                         });
                     }
                     return { role: 'model' as const, parts };
@@ -129,6 +135,9 @@ export function createGoogle(config?: { apiKey?: string }): Provider {
                               name: p.functionCall.name,
                               // 引数なしの関数呼び出しでは args が空になる場合がある。
                               args: p.functionCall.args ?? {},
+                              ...(p.thoughtSignature !== undefined
+                                  ? { thoughtSignature: p.thoughtSignature }
+                                  : {}),
                           }))
                         : undefined;
 
@@ -212,6 +221,9 @@ export function createGoogle(config?: { apiKey?: string }): Provider {
                                 name: part.functionCall.name,
                                 // args が null/undefined の場合に備えて ?? {} を適用
                                 args: part.functionCall.args ?? {},
+                                ...(part.thoughtSignature !== undefined
+                                    ? { thoughtSignature: part.thoughtSignature }
+                                    : {}),
                             };
                         }
                     }

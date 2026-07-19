@@ -66,6 +66,7 @@ describe('Google Provider', () => {
                                     name: 'readFile',
                                     args: { path: 'test.txt' },
                                 },
+                                thoughtSignature: 'test-signature',
                             },
                         ],
                     },
@@ -92,6 +93,55 @@ describe('Google Provider', () => {
                 toolCallId: 'call_0', // 連番で生成されるID
                 name: 'readFile',
                 args: { path: 'test.txt' },
+                thoughtSignature: 'test-signature',
+            },
+        ]);
+
+        // 次のターンへ送る functionCall に thoughtSignature が保持されること
+        await model.doGenerate({
+            messages: [
+                { role: 'user', content: 'ファイル読んで' },
+                {
+                    role: 'assistant',
+                    content: result.text,
+                    toolCalls: result.toolCalls,
+                },
+                {
+                    role: 'tool',
+                    toolCallId: 'call_0',
+                    name: 'readFile',
+                    content: 'ファイル内容',
+                },
+            ],
+        });
+
+        const lastCall = mockGenerateContent.mock.calls[
+            mockGenerateContent.mock.calls.length - 1
+        ] as any;
+        expect(lastCall[0].contents).toEqual([
+            { role: 'user', parts: [{ text: 'ファイル読んで' }] },
+            {
+                role: 'model',
+                parts: [
+                    {
+                        functionCall: {
+                            name: 'readFile',
+                            args: { path: 'test.txt' },
+                        },
+                        thoughtSignature: 'test-signature',
+                    },
+                ],
+            },
+            {
+                role: 'user',
+                parts: [
+                    {
+                        functionResponse: {
+                            name: 'readFile',
+                            response: { result: 'ファイル内容' },
+                        },
+                    },
+                ],
             },
         ]);
     });

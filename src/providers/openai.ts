@@ -11,12 +11,15 @@ import type {
 } from '../types';
 import { LLMApiError } from '../types';
 
+
+// modelId->LanguageModelという関数を返すのがcreateOpenAI (SDKの初期化はここで行う)
 export function createOpenAI(config?: {
     apiKey?: string;
     baseURL?: string;
     maxRetries?: number;
 }): Provider {
     // SDK初期化（認証はSDKが担当）
+    // createOpenAIの引数は全てここに使う
     const client = new OpenAI({
         apiKey: config?.apiKey, // 省略時は環境変数OPENAI_API_KEYを自動参照
         baseURL: config?.baseURL,
@@ -26,8 +29,10 @@ export function createOpenAI(config?: {
     // Nano Code Message → OpenAI形式へ変換
     function convertMessages(messages: Message[]) {
         // 履歴圧縮後も、ツール呼び出しと結果の対応が壊れないように補正する。
-        const cleaned = cleanMessages(messages);
-        return cleaned.map((m) => {
+        const cleaned = cleanMessages(messages); // cleanMessageの中身は見なくてもok
+        return cleaned.map((m) => { // mapでcleanedの各要素に対して以下の関数を適用
+            // cleanedのroleによってobjectの形をOpenAI形式に変換する
+            // 中身の詳細は一回とばす
             if (m.role === 'tool') {
                 return {
                     role: 'tool' as const,
@@ -51,6 +56,7 @@ export function createOpenAI(config?: {
     }
 
     // finishReasonマッピング
+    // 生成がどういう理由で終了したかを表す値を、共通の形式に揃える関数
     function mapFinishReason(
         reason: string | null
     ): FinishReason {
@@ -68,6 +74,7 @@ export function createOpenAI(config?: {
         }
     }
 
+    // 読まなくていい
     // OpenAI API が返すツール引数を安全にパースし、壊れた JSON では空オブジェクトにフォールバックする。
     function parseToolCallArgs(argsText: string | undefined): Record<string, unknown> {
         if (!argsText) return {};
@@ -93,6 +100,7 @@ export function createOpenAI(config?: {
 
             try {
                 // 1. SDKで生成を実行
+                // これがOpenAIのAPIを呼び出す部分で、SDKが内部でHTTPリクエストを送信する。
                 const completion = await client.chat.completions.create(
                     {
                         model: modelId,
@@ -128,7 +136,7 @@ export function createOpenAI(config?: {
                     text: message.content ?? '',
                     finishReason: mapFinishReason(choice.finish_reason),
                     toolCalls,
-                    usage: completion.usage
+                    usage: completion.usage // ３項演算子でcompletion.usageが存在する場合にオブジェクトを返す
                         ? {
                               promptTokens: completion.usage.prompt_tokens,
                               completionTokens: completion.usage.completion_tokens,
@@ -150,6 +158,11 @@ export function createOpenAI(config?: {
                 throw error;
             }
         },
+        
+        // ========================================================================
+        // ここより下は3章では読まなくていい
+        // ========================================================================
+
         // Appendix Aで実装
         async *doStream(params: GenerateParams): AsyncIterable<StreamChunk> {
             const tools = params.tools?.map((tool) => ({

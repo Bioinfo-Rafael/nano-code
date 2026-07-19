@@ -32,7 +32,7 @@ async function main() {
         },
         allowPositionals: true,
     });
-
+    
     const yoloMode = values['yolo'] ?? false;
     const streamMode = values['stream'] ?? false;
     const responsesMode = values['responses'] ?? false;
@@ -72,7 +72,7 @@ async function main() {
     const provider = process.env.LLM_PROVIDER;
     const modelName = process.env.LLM_MODEL;
     const apiKey = process.env.LLM_API_KEY;
-
+    console.log(`[環境設定] LLM_PROVIDER=${provider}, LLM_MODEL=${modelName}, LLM_API_KEY=${apiKey ? '***' : '(未設定)'}\n`);
     // GitHub Actions環境での実行かどうかを簡易判定（CI=trueなど）
     const isCI = process.env.CI === 'true';
 

@@ -11,6 +11,11 @@ import type {
 } from '../types';
 import { LLMApiError } from '../types';
 
+
+// OpenAIとの差分は以下で、rolesここだけ見ればいい
+// 1. systemMessages, systemを定義してsystemメッセージを分離するところ
+// 2. await client.messages.createの引数にsystemを渡すところ
+// 3. mapFinishReasonの中身が違うところ
 export function createAnthropic(config?: {
     apiKey?: string;
     maxRetries?: number;
