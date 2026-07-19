@@ -17,6 +17,7 @@ export function createOpenAI(config?: {
     apiKey?: string;
     baseURL?: string;
     maxRetries?: number;
+    providerName?: string;
 }): Provider {
     // SDK初期化（認証はSDKが担当）
     // createOpenAIの引数は全てここに使う
@@ -25,6 +26,7 @@ export function createOpenAI(config?: {
         baseURL: config?.baseURL,
         maxRetries: config?.maxRetries ?? 0, // nano-code-coreがリトライを制御
     });
+    const providerName = config?.providerName ?? 'openai';
 
     // Nano Code Message → OpenAI形式へ変換
     function convertMessages(messages: Message[]) {
@@ -117,7 +119,7 @@ export function createOpenAI(config?: {
                 if (!choice) {
                     throw new LLMApiError(
                         500,
-                        'openai',
+                        providerName,
                         undefined,
                         'APIからの応答がありません'
                     );
@@ -149,7 +151,7 @@ export function createOpenAI(config?: {
                 if (error instanceof OpenAI.APIError) {
                     throw new LLMApiError(
                         error.status ?? 500,
-                        'openai',
+                        providerName,
                         error.code ?? undefined,
                         error.message,
                         error

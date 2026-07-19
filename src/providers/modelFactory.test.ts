@@ -1,4 +1,16 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
+
+const mockCreate = mock();
+const openAIClientOptions: Array<{ apiKey?: string; baseURL?: string }> = [];
+mock.module('openai', () => ({
+    default: class MockOpenAI {
+        chat = { completions: { create: mockCreate } };
+
+        constructor(options: { apiKey?: string; baseURL?: string }) {
+            openAIClientOptions.push(options);
+        }
+    },
+}));
 import { createModelFromEnv } from './modelFactory';
 
 const savedEnv = {
@@ -7,6 +19,7 @@ const savedEnv = {
     LLM_API_KEY: process.env.LLM_API_KEY,
     GOOGLE_API_KEY: process.env.GOOGLE_API_KEY,
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    GROQ_API_KEY: process.env.GROQ_API_KEY,
 };
 
 function restoreEnv() {
@@ -36,5 +49,35 @@ describe('createModelFromEnv', () => {
 
         expect(process.env.GOOGLE_API_KEY).toBeUndefined();
         expect(process.env.GEMINI_API_KEY).toBe('test-google-key');
+    });
+
+    test('creates Groq provider with its default model', async () => {
+        const env = process.env as Record<string, string | undefined>;
+        env.LLM_PROVIDER = 'groq';
+        delete env.LLM_MODEL;
+        delete env.LLM_API_KEY;
+        env.GROQ_API_KEY = 'test-groq-key';
+        mockCreate.mockResolvedValue({
+            choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }],
+        });
+
+        const model = createModelFromEnv();
+        await model.doGenerate({ messages: [{ role: 'user', content: 'hello' }] });
+
+        const [params] = mockCreate.mock.calls.at(-1) as any;
+        expect(params.model).toBe('llama-3.1-8b-instant');
+        expect(openAIClientOptions.at(-1)).toMatchObject({
+            apiKey: 'test-groq-key',
+            baseURL: 'https://api.groq.com/openai/v1',
+        });
+    });
+
+    test('reports a clear error when GROQ_API_KEY is missing', () => {
+        const env = process.env as Record<string, string | undefined>;
+        env.LLM_PROVIDER = 'groq';
+        delete env.LLM_MODEL;
+        delete env.GROQ_API_KEY;
+
+        expect(() => createModelFromEnv()).toThrow('GROQ_API_KEY 環境変数が設定されていません');
     });
 });

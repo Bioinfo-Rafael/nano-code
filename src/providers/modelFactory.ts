@@ -2,12 +2,14 @@ import { createOpenAI } from './openai';
 import { createOpenAIResponses } from './openai-responses';
 import { createAnthropic } from './anthropic';
 import { createGoogle } from './google';
+import { createGroq, GROQ_DEFAULT_MODEL } from './groq';
 import type { LanguageModel } from '../types';
 
 export function createModelFromEnv(options?: { useResponses?: boolean }): LanguageModel {
     // 1. 環境変数を読み取る
     const provider = process.env.LLM_PROVIDER;
-    const modelName = process.env.LLM_MODEL;
+    const modelName = process.env.LLM_MODEL ||
+        (provider?.toLowerCase() === 'groq' ? GROQ_DEFAULT_MODEL : undefined);
     const apiKey = process.env.LLM_API_KEY;
     // CLI の --responses オプションから OpenAI Responses API を切り替える。
     const useResponses = options?.useResponses ?? process.env.USE_RESPONSES_API === 'true';
@@ -50,7 +52,11 @@ export function createModelFromEnv(options?: { useResponses?: boolean }): Langua
             const google = createGoogle();
             return google(modelName);
         }
+        case 'groq': {
+            const groq = createGroq();
+            return groq(modelName);
+        }
         default:
-            throw new Error(`未対応のプロバイダー: ${provider}. 対応プロバイダー: openai, anthropic, google`);
+            throw new Error(`未対応のプロバイダー: ${provider}. 対応プロバイダー: openai, anthropic, google, groq`);
     }
 }
