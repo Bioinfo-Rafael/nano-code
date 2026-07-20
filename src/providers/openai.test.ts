@@ -51,6 +51,8 @@ describe('OpenAI Provider', () => {
         const [calledParams] = mockCreate.mock.calls[0] as any;
         expect(calledParams.model).toBe('gpt-5-mini');
         expect(calledParams.messages).toEqual([{ role: 'user', content: 'こんにちは' }]);
+        expect(calledParams.tool_choice).toBeUndefined();
+        expect(calledParams.parallel_tool_calls).toBeUndefined();
     });
 
     it('doGenerate works with tool calls', async () => {
@@ -124,5 +126,34 @@ describe('OpenAI Provider', () => {
 
         expect(result.toolCalls).toBeDefined();
         expect(result.toolCalls![0]!.args).toEqual({});
+    });
+
+    it('uses conservative tool settings only for Groq', async () => {
+        mockCreate.mockResolvedValue({
+            choices: [
+                {
+                    message: { role: 'assistant', content: 'ok' },
+                    finish_reason: 'stop',
+                },
+            ],
+        });
+
+        const provider = createOpenAI({ apiKey: 'test-key', providerName: 'groq' });
+        const model = provider('llama-3.3-70b-versatile');
+        await model.doGenerate({
+            messages: [{ role: 'user', content: 'ファイルを読んで' }],
+            tools: [
+                {
+                    name: 'readFile',
+                    description: 'ファイルを読み込む',
+                    parameters: { type: 'object' },
+                    execute: async () => '',
+                },
+            ],
+        });
+
+        const [calledParams] = mockCreate.mock.calls.at(-1) as any;
+        expect(calledParams.tool_choice).toBe('auto');
+        expect(calledParams.parallel_tool_calls).toBe(false);
     });
 });

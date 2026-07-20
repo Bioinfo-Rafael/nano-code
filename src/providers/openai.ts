@@ -152,6 +152,10 @@ export function createOpenAI(config?: {
                         temperature: params.temperature,
                         max_completion_tokens: params.maxTokens,
                         ...(tools && tools.length > 0 && { tools }),
+                        ...(providerName === 'groq' && tools && tools.length > 0 && {
+                            tool_choice: 'auto' as const,
+                            parallel_tool_calls: false,
+                        }),
                     },
                     { signal: params.signal }
                 );
@@ -224,6 +228,10 @@ export function createOpenAI(config?: {
                         stream: true,
                         stream_options: { include_usage: true },
                         ...(tools && tools.length > 0 && { tools }),
+                        ...(providerName === 'groq' && tools && tools.length > 0 && {
+                            tool_choice: 'auto' as const,
+                            parallel_tool_calls: false,
+                        }),
                     },
                     { signal: params.signal }
                 );
