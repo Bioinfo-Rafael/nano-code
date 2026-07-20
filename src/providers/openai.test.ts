@@ -7,7 +7,8 @@ class MockAPIError extends Error {
         public status: number,
         public code: string,
         message: string,
-        public error: object = {}
+        public error: object = {},
+        public headers?: Headers
     ) {
         super(message);
     }
@@ -211,7 +212,7 @@ describe('OpenAI Provider', () => {
     it('does not retry a different Groq API error', async () => {
         const callsBeforeTest = mockCreate.mock.calls.length;
         mockCreate.mockRejectedValueOnce(
-            new MockAPIError(429, 'rate_limit_exceeded', 'rate limited')
+            new MockAPIError(429, 'other_rate_error', 'rate limited')
         );
 
         const provider = createOpenAI({ apiKey: 'test-key', providerName: 'groq' });
@@ -228,7 +229,94 @@ describe('OpenAI Provider', () => {
             ],
         });
 
-        await expect(request).rejects.toMatchObject({ status: 429, code: 'rate_limit_exceeded' });
+        await expect(request).rejects.toMatchObject({ status: 429, code: 'other_rate_error' });
         expect(mockCreate.mock.calls.length - callsBeforeTest).toBe(1);
+    });
+
+    it('retries Groq rate_limit_exceeded using server-provided delays', async () => {
+        const warning = spyOn(console, 'warn').mockImplementation(() => {});
+        const callsBeforeTest = mockCreate.mock.calls.length;
+        mockCreate
+            .mockRejectedValueOnce(
+                new MockAPIError(
+                    429,
+                    'rate_limit_exceeded',
+                    'rate limited',
+                    {},
+                    new Headers({ 'retry-after': '0' })
+                )
+            )
+            .mockRejectedValueOnce(
+                new MockAPIError(
+                    429,
+                    'rate_limit_exceeded',
+                    'Please try again in 0s'
+                )
+            )
+            .mockResolvedValueOnce({
+                choices: [
+                    {
+                        message: { role: 'assistant', content: 'ok' },
+                        finish_reason: 'stop',
+                    },
+                ],
+            });
+
+        const messages: Message[] = [
+            { role: 'user', content: 'calculator.tsを読んで' },
+            {
+                role: 'assistant',
+                content: '',
+                toolCalls: [
+                    { toolCallId: 'call_1', name: 'readFile', args: { path: 'calculator.ts' } },
+                ],
+            },
+            {
+                role: 'tool',
+                toolCallId: 'call_1',
+                name: 'readFile',
+                content: 'export const sum = (a: number, b: number) => a + b;',
+            },
+            { role: 'user', content: '続けて' },
+        ];
+        const provider = createOpenAI({ apiKey: 'test-key', providerName: 'groq' });
+        const model = provider('llama-3.3-70b-versatile');
+        await model.doGenerate({ messages });
+
+        const retryCalls = mockCreate.mock.calls.slice(callsBeforeTest);
+        expect(retryCalls).toHaveLength(3);
+        expect((retryCalls[0] as any)[0].messages).toEqual((retryCalls[1] as any)[0].messages);
+        expect((retryCalls[1] as any)[0].messages).toEqual((retryCalls[2] as any)[0].messages);
+        expect(warning).toHaveBeenCalledTimes(2);
+        expect(warning.mock.calls[0]?.[0]).toContain('待機 0秒');
+        expect(warning.mock.calls[1]?.[0]).toContain('待機 0秒');
+        warning.mockRestore();
+    });
+
+    it('stops Groq rate_limit_exceeded retries after three retries', async () => {
+        const warning = spyOn(console, 'warn').mockImplementation(() => {});
+        const callsBeforeTest = mockCreate.mock.calls.length;
+        for (let i = 0; i < 4; i++) {
+            mockCreate.mockRejectedValueOnce(
+                new MockAPIError(
+                    429,
+                    'rate_limit_exceeded',
+                    'rate limited',
+                    {},
+                    new Headers({ 'retry-after': '0' })
+                )
+            );
+        }
+
+        const provider = createOpenAI({ apiKey: 'test-key', providerName: 'groq' });
+        const model = provider('llama-3.3-70b-versatile');
+        const request = model.doGenerate({
+            messages: [{ role: 'user', content: '続けて' }],
+        });
+
+        await expect(request).rejects.toMatchObject({ status: 429, code: 'rate_limit_exceeded' });
+        expect(mockCreate.mock.calls.length - callsBeforeTest).toBe(4);
+        expect(warning).toHaveBeenCalledTimes(4);
+        warning.mockRestore();
     });
 });

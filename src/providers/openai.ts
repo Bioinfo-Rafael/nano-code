@@ -28,6 +28,7 @@ export function createOpenAI(config?: {
     });
     const providerName = config?.providerName ?? 'openai';
     const GROQ_TOOL_RETRY_LIMIT = 3;
+    const GROQ_RATE_LIMIT_RETRY_LIMIT = 3;
 
     function redactKnownSecrets(value: string): string {
         let redacted = value;
@@ -45,40 +46,97 @@ export function createOpenAI(config?: {
         return redacted;
     }
 
-    async function requestWithGroqToolRetry<T>(
-        request: (retryCount: number) => Promise<T>
+    function getRateLimitDelayMs(error: APIError, retryCount: number): number {
+        const retryAfter = error.headers?.get('retry-after');
+        if (retryAfter) {
+            const retryAfterSeconds = Number(retryAfter);
+            if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0) {
+                return retryAfterSeconds * 1000;
+            }
+
+            const retryAt = Date.parse(retryAfter);
+            if (Number.isFinite(retryAt)) {
+                return Math.max(0, retryAt - Date.now());
+            }
+        }
+
+        let errorText = error.message;
+        try {
+            errorText += `\n${JSON.stringify(error.error)}`;
+        } catch {
+            // エラー本文がシリアライズできない場合はmessageだけで判定する。
+        }
+        const waitMatch = errorText.match(
+            /(?:try again in|retry after)\s+([\d.]+)\s*(ms|s(?:ec(?:ond)?s?)?)/i
+        );
+        if (waitMatch?.[1]) {
+            const value = Number(waitMatch[1]);
+            if (Number.isFinite(value) && value >= 0) {
+                return waitMatch[2]?.toLowerCase() === 'ms' ? value : value * 1000;
+            }
+        }
+
+        return 1000 * (2 ** retryCount);
+    }
+
+    async function requestWithGroqRetry<T>(
+        request: (attemptCount: number) => Promise<T>
     ): Promise<T> {
-        let retryCount = 0;
+        let attemptCount = 0;
+        let toolRetryCount = 0;
+        let rateLimitRetryCount = 0;
 
         while (true) {
             try {
-                return await request(retryCount);
+                return await request(attemptCount);
             } catch (error) {
-                const shouldRetry =
-                    providerName === 'groq' &&
-                    error instanceof OpenAI.APIError &&
-                    error.status === 400 &&
-                    error.code === 'tool_use_failed';
-
-                if (!shouldRetry) {
+                if (providerName !== 'groq' || !(error instanceof OpenAI.APIError)) {
                     throw error;
                 }
 
-                const reason = redactKnownSecrets(error.message);
-                if (retryCount >= GROQ_TOOL_RETRY_LIMIT) {
+                if (error.status === 400 && error.code === 'tool_use_failed') {
+                    const reason = redactKnownSecrets(error.message);
+                    if (toolRetryCount >= GROQ_TOOL_RETRY_LIMIT) {
+                        console.warn(
+                            `[Groq] tool_use_failed: リトライ上限に到達しました ` +
+                            `(${toolRetryCount}/${GROQ_TOOL_RETRY_LIMIT}, status=${error.status}, code=${error.code}). ` +
+                            `理由: ${reason}`
+                        );
+                        throw error;
+                    }
+
+                    toolRetryCount++;
+                    attemptCount++;
                     console.warn(
-                        `[Groq] tool_use_failed: リトライ上限に到達しました ` +
-                        `(${retryCount}/${GROQ_TOOL_RETRY_LIMIT}, status=${error.status}, code=${error.code}). ` +
-                        `理由: ${reason}`
+                        `[Groq] tool_use_failed: リトライ ${toolRetryCount}/${GROQ_TOOL_RETRY_LIMIT} ` +
+                        `(status=${error.status}, code=${error.code}). 理由: ${reason}`
                     );
-                    throw error;
+                    continue;
                 }
 
-                retryCount++;
-                console.warn(
-                    `[Groq] tool_use_failed: リトライ ${retryCount}/${GROQ_TOOL_RETRY_LIMIT} ` +
-                    `(status=${error.status}, code=${error.code}). 理由: ${reason}`
-                );
+                if (error.status === 429 && error.code === 'rate_limit_exceeded') {
+                    if (rateLimitRetryCount >= GROQ_RATE_LIMIT_RETRY_LIMIT) {
+                        console.warn(
+                            `[Groq] rate_limit_exceeded: リトライ上限に到達しました ` +
+                            `(${rateLimitRetryCount}/${GROQ_RATE_LIMIT_RETRY_LIMIT}, ` +
+                            `status=${error.status}, code=${error.code}).`
+                        );
+                        throw error;
+                    }
+
+                    const delayMs = getRateLimitDelayMs(error, rateLimitRetryCount);
+                    rateLimitRetryCount++;
+                    attemptCount++;
+                    console.warn(
+                        `[Groq] rate_limit_exceeded: リトライ ` +
+                        `${rateLimitRetryCount}/${GROQ_RATE_LIMIT_RETRY_LIMIT}, ` +
+                        `待機 ${delayMs / 1000}秒 (status=${error.status}, code=${error.code}).`
+                    );
+                    await new Promise((resolve) => setTimeout(resolve, delayMs));
+                    continue;
+                }
+
+                throw error;
             }
         }
     }
@@ -191,13 +249,13 @@ export function createOpenAI(config?: {
             try {
                 // 1. SDKで生成を実行
                 // これがOpenAIのAPIを呼び出す部分で、SDKが内部でHTTPリクエストを送信する。
-                const completion = await requestWithGroqToolRetry((retryCount) =>
+                const completion = await requestWithGroqRetry((attemptCount) =>
                     client.chat.completions.create(
                         {
                             model: modelId,
                             messages: convertMessages(params.messages) as OpenAI.ChatCompletionMessageParam[],
                             temperature: isGroqToolRequest
-                                ? (retryCount === 0 ? 0.2 : 0.1)
+                                ? (attemptCount === 0 ? 0.2 : 0.1)
                                 : params.temperature,
                             max_completion_tokens: params.maxTokens,
                             ...(tools && tools.length > 0 && { tools }),
@@ -268,13 +326,13 @@ export function createOpenAI(config?: {
             const isGroqToolRequest = providerName === 'groq' && Boolean(tools?.length);
 
             try {
-                const stream = await requestWithGroqToolRetry((retryCount) =>
+                const stream = await requestWithGroqRetry((attemptCount) =>
                     client.chat.completions.create(
                         {
                             model: modelId,
                             messages: convertMessages(params.messages) as OpenAI.ChatCompletionMessageParam[],
                             temperature: isGroqToolRequest
-                                ? (retryCount === 0 ? 0.2 : 0.1)
+                                ? (attemptCount === 0 ? 0.2 : 0.1)
                                 : params.temperature,
                             ...(params.maxTokens !== undefined && {
                                 max_completion_tokens: params.maxTokens,
