@@ -1,10 +1,22 @@
-import { mock, describe, it, expect } from 'bun:test';
+import { mock, describe, it, expect, spyOn } from 'bun:test';
 
 // OpenAI モジュールのモック設定
 const mockCreate = mock();
+class MockAPIError extends Error {
+    constructor(
+        public status: number,
+        public code: string,
+        message: string,
+        public error: object = {}
+    ) {
+        super(message);
+    }
+}
 mock.module('openai', () => {
     return {
         default: class MockOpenAI {
+            static APIError = MockAPIError;
+
             chat = {
                 completions: {
                     create: mockCreate,
@@ -155,5 +167,68 @@ describe('OpenAI Provider', () => {
         const [calledParams] = mockCreate.mock.calls.at(-1) as any;
         expect(calledParams.tool_choice).toBe('auto');
         expect(calledParams.parallel_tool_calls).toBe(false);
+        expect(calledParams.temperature).toBe(0.2);
+    });
+
+    it('retries Groq tool_use_failed up to a successful response', async () => {
+        const warning = spyOn(console, 'warn').mockImplementation(() => {});
+        const callsBeforeTest = mockCreate.mock.calls.length;
+        mockCreate
+            .mockRejectedValueOnce(new MockAPIError(400, 'tool_use_failed', 'invalid tool call'))
+            .mockRejectedValueOnce(new MockAPIError(400, 'tool_use_failed', 'invalid tool call'))
+            .mockResolvedValueOnce({
+                choices: [
+                    {
+                        message: { role: 'assistant', content: 'ok' },
+                        finish_reason: 'stop',
+                    },
+                ],
+            });
+
+        const provider = createOpenAI({ apiKey: 'test-key', providerName: 'groq' });
+        const model = provider('llama-3.3-70b-versatile');
+        await model.doGenerate({
+            messages: [{ role: 'user', content: 'ファイルを読んで' }],
+            tools: [
+                {
+                    name: 'readFile',
+                    description: 'ファイルを読み込む',
+                    parameters: { type: 'object' },
+                    execute: async () => '',
+                },
+            ],
+        });
+
+        const retryCalls = mockCreate.mock.calls.slice(callsBeforeTest);
+        expect(retryCalls).toHaveLength(3);
+        expect((retryCalls[0] as any)[0].temperature).toBe(0.2);
+        expect((retryCalls[1] as any)[0].temperature).toBe(0.1);
+        expect((retryCalls[2] as any)[0].temperature).toBe(0.1);
+        expect(warning).toHaveBeenCalledTimes(2);
+        warning.mockRestore();
+    });
+
+    it('does not retry a different Groq API error', async () => {
+        const callsBeforeTest = mockCreate.mock.calls.length;
+        mockCreate.mockRejectedValueOnce(
+            new MockAPIError(429, 'rate_limit_exceeded', 'rate limited')
+        );
+
+        const provider = createOpenAI({ apiKey: 'test-key', providerName: 'groq' });
+        const model = provider('llama-3.3-70b-versatile');
+        const request = model.doGenerate({
+            messages: [{ role: 'user', content: 'ファイルを読んで' }],
+            tools: [
+                {
+                    name: 'readFile',
+                    description: 'ファイルを読み込む',
+                    parameters: { type: 'object' },
+                    execute: async () => '',
+                },
+            ],
+        });
+
+        await expect(request).rejects.toMatchObject({ status: 429, code: 'rate_limit_exceeded' });
+        expect(mockCreate.mock.calls.length - callsBeforeTest).toBe(1);
     });
 });

@@ -27,6 +27,61 @@ export function createOpenAI(config?: {
         maxRetries: config?.maxRetries ?? 0, // nano-code-coreがリトライを制御
     });
     const providerName = config?.providerName ?? 'openai';
+    const GROQ_TOOL_RETRY_LIMIT = 3;
+
+    function redactKnownSecrets(value: string): string {
+        let redacted = value;
+        const secrets = [
+            config?.apiKey,
+            process.env.OPENAI_API_KEY,
+            process.env.GROQ_API_KEY,
+            process.env.LLM_API_KEY,
+        ];
+        for (const secret of secrets) {
+            if (secret) {
+                redacted = redacted.split(secret).join('***');
+            }
+        }
+        return redacted;
+    }
+
+    async function requestWithGroqToolRetry<T>(
+        request: (retryCount: number) => Promise<T>
+    ): Promise<T> {
+        let retryCount = 0;
+
+        while (true) {
+            try {
+                return await request(retryCount);
+            } catch (error) {
+                const shouldRetry =
+                    providerName === 'groq' &&
+                    error instanceof OpenAI.APIError &&
+                    error.status === 400 &&
+                    error.code === 'tool_use_failed';
+
+                if (!shouldRetry) {
+                    throw error;
+                }
+
+                const reason = redactKnownSecrets(error.message);
+                if (retryCount >= GROQ_TOOL_RETRY_LIMIT) {
+                    console.warn(
+                        `[Groq] tool_use_failed: リトライ上限に到達しました ` +
+                        `(${retryCount}/${GROQ_TOOL_RETRY_LIMIT}, status=${error.status}, code=${error.code}). ` +
+                        `理由: ${reason}`
+                    );
+                    throw error;
+                }
+
+                retryCount++;
+                console.warn(
+                    `[Groq] tool_use_failed: リトライ ${retryCount}/${GROQ_TOOL_RETRY_LIMIT} ` +
+                    `(status=${error.status}, code=${error.code}). 理由: ${reason}`
+                );
+            }
+        }
+    }
 
     function toLLMApiError(error: APIError): LLMApiError {
         const details = {
@@ -49,17 +104,7 @@ export function createOpenAI(config?: {
         }
 
         // SDKのエラー本文だけを出力し、既知のAPIキーが含まれていた場合はマスクする。
-        const secrets = [
-            config?.apiKey,
-            process.env.OPENAI_API_KEY,
-            process.env.GROQ_API_KEY,
-            process.env.LLM_API_KEY,
-        ];
-        for (const secret of secrets) {
-            if (secret) {
-                serializedDetails = serializedDetails.split(secret).join('***');
-            }
-        }
+        serializedDetails = redactKnownSecrets(serializedDetails);
 
         return new LLMApiError(
             error.status ?? 500,
@@ -141,23 +186,28 @@ export function createOpenAI(config?: {
                     parameters: tool.parameters,
                 },
             }));
+            const isGroqToolRequest = providerName === 'groq' && Boolean(tools?.length);
 
             try {
                 // 1. SDKで生成を実行
                 // これがOpenAIのAPIを呼び出す部分で、SDKが内部でHTTPリクエストを送信する。
-                const completion = await client.chat.completions.create(
-                    {
-                        model: modelId,
-                        messages: convertMessages(params.messages) as OpenAI.ChatCompletionMessageParam[],
-                        temperature: params.temperature,
-                        max_completion_tokens: params.maxTokens,
-                        ...(tools && tools.length > 0 && { tools }),
-                        ...(providerName === 'groq' && tools && tools.length > 0 && {
-                            tool_choice: 'auto' as const,
-                            parallel_tool_calls: false,
-                        }),
-                    },
-                    { signal: params.signal }
+                const completion = await requestWithGroqToolRetry((retryCount) =>
+                    client.chat.completions.create(
+                        {
+                            model: modelId,
+                            messages: convertMessages(params.messages) as OpenAI.ChatCompletionMessageParam[],
+                            temperature: isGroqToolRequest
+                                ? (retryCount === 0 ? 0.2 : 0.1)
+                                : params.temperature,
+                            max_completion_tokens: params.maxTokens,
+                            ...(tools && tools.length > 0 && { tools }),
+                            ...(isGroqToolRequest && {
+                                tool_choice: 'auto' as const,
+                                parallel_tool_calls: false,
+                            }),
+                        },
+                        { signal: params.signal }
+                    )
                 );
 
                 // 3. SDKの応答を統一型に変換
@@ -215,25 +265,30 @@ export function createOpenAI(config?: {
                     parameters: tool.parameters,
                 },
             }));
+            const isGroqToolRequest = providerName === 'groq' && Boolean(tools?.length);
 
             try {
-                const stream = await client.chat.completions.create(
-                    {
-                        model: modelId,
-                        messages: convertMessages(params.messages) as OpenAI.ChatCompletionMessageParam[],
-                        temperature: params.temperature,
-                        ...(params.maxTokens !== undefined && {
-                            max_completion_tokens: params.maxTokens,
-                        }),
-                        stream: true,
-                        stream_options: { include_usage: true },
-                        ...(tools && tools.length > 0 && { tools }),
-                        ...(providerName === 'groq' && tools && tools.length > 0 && {
-                            tool_choice: 'auto' as const,
-                            parallel_tool_calls: false,
-                        }),
-                    },
-                    { signal: params.signal }
+                const stream = await requestWithGroqToolRetry((retryCount) =>
+                    client.chat.completions.create(
+                        {
+                            model: modelId,
+                            messages: convertMessages(params.messages) as OpenAI.ChatCompletionMessageParam[],
+                            temperature: isGroqToolRequest
+                                ? (retryCount === 0 ? 0.2 : 0.1)
+                                : params.temperature,
+                            ...(params.maxTokens !== undefined && {
+                                max_completion_tokens: params.maxTokens,
+                            }),
+                            stream: true,
+                            stream_options: { include_usage: true },
+                            ...(tools && tools.length > 0 && { tools }),
+                            ...(isGroqToolRequest && {
+                                tool_choice: 'auto' as const,
+                                parallel_tool_calls: false,
+                            }),
+                        },
+                        { signal: params.signal }
+                    )
                 );
 
                 const toolCallBuffer: Record<
