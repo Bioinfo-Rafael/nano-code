@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import OpenAI, { type APIError } from 'openai';
 import type {
     FinishReason,
     GenerateParams,
@@ -27,6 +27,48 @@ export function createOpenAI(config?: {
         maxRetries: config?.maxRetries ?? 0, // nano-code-coreがリトライを制御
     });
     const providerName = config?.providerName ?? 'openai';
+
+    function toLLMApiError(error: APIError): LLMApiError {
+        const details = {
+            message: error.message,
+            status: error.status ?? null,
+            code: error.code ?? null,
+            error: error.error ?? null,
+        };
+        let serializedDetails: string;
+
+        try {
+            serializedDetails = JSON.stringify(details, null, 2);
+        } catch {
+            serializedDetails = JSON.stringify({
+                message: error.message,
+                status: error.status ?? null,
+                code: error.code ?? null,
+                error: '[レスポンス本文をシリアライズできませんでした]',
+            }, null, 2);
+        }
+
+        // SDKのエラー本文だけを出力し、既知のAPIキーが含まれていた場合はマスクする。
+        const secrets = [
+            config?.apiKey,
+            process.env.OPENAI_API_KEY,
+            process.env.GROQ_API_KEY,
+            process.env.LLM_API_KEY,
+        ];
+        for (const secret of secrets) {
+            if (secret) {
+                serializedDetails = serializedDetails.split(secret).join('***');
+            }
+        }
+
+        return new LLMApiError(
+            error.status ?? 500,
+            providerName,
+            error.code ?? undefined,
+            `APIエラー詳細:\n${serializedDetails}`,
+            error.error
+        );
+    }
 
     // Nano Code Message → OpenAI形式へ変換
     function convertMessages(messages: Message[]) {
@@ -149,13 +191,7 @@ export function createOpenAI(config?: {
             } catch (error) {
                 // 2. SDKの例外をLLMApiErrorに変換
                 if (error instanceof OpenAI.APIError) {
-                    throw new LLMApiError(
-                        error.status ?? 500,
-                        providerName,
-                        error.code ?? undefined,
-                        error.message,
-                        error
-                    );
+                    throw toLLMApiError(error);
                 }
                 throw error;
             }
@@ -252,13 +288,7 @@ export function createOpenAI(config?: {
                 };
             } catch (error) {
                 if (error instanceof OpenAI.APIError) {
-                    throw new LLMApiError(
-                        error.status ?? 500,
-                        'openai',
-                        error.code ?? undefined,
-                        error.message,
-                        error
-                    );
+                    throw toLLMApiError(error);
                 }
                 throw error;
             }
